@@ -854,11 +854,11 @@ func (t *Transport) newClientConn(c net.Conn, addr string, singleUse bool) (*Cli
 	cc.henc = hpack.NewEncoder(&cc.hbuf)
 	cc.henc.SetPolicy(t.hpackPolicy())
 	// The encoder starts at the HPACK protocol-default dynamic table size
-	// (4096). We only ever shrink it in response to a peer SETTINGS frame
-	// advertising a smaller SETTINGS_HEADER_TABLE_SIZE (see processSettings);
-	// we never grow above 4096, matching browser encoders. Tracking the
-	// currently-applied size lets us avoid emitting a spurious Dynamic Table
-	// Size Update when the peer allows >= 4096 (the common case).
+	// (4096) and follows the peer's SETTINGS_HEADER_TABLE_SIZE from there (see
+	// processSettings, which also decides whether the table may grow). Tracking
+	// the currently-applied size lets us avoid emitting a spurious Dynamic
+	// Table Size Update when the size stays the same (the common case).
+	cc.henc.SetMaxDynamicTableSizeLimit(math.MaxUint32)
 	cc.hencMaxTableSize = initialHeaderTableSize
 
 	if t.AllowHTTP {
@@ -2779,18 +2779,14 @@ func (rl *clientConnReadLoop) processSettings(f *SettingsFrame) error {
 			// for our request-header encoder (RFC 7541 §4.2 / §6.3). henc is
 			// guarded by cc.mu, which is held here.
 			//
-			// We cap the effective size at the protocol default (4096) — real
-			// browser encoders do not use larger dynamic tables — and only
-			// touch the encoder when the effective size actually changes.
-			// Consequently the common case, where the peer allows >= 4096, is
-			// a no-op and emits NO Dynamic Table Size Update, keeping our HPACK
-			// byte stream identical to a browser that stays at the default.
-			// The change bites only when a peer advertises a table size < 4096
-			// (e.g. 0): previously the encoder kept indexing up to 4096 in
-			// violation of the peer's limit; now it correctly shrinks and
-			// signals the update.
+			// Chrome uses whatever size the peer allows, so with PolicyChrome
+			// the table also grows. Otherwise the size is capped at the
+			// protocol default (4096).
+			//
+			// We only touch the encoder when the effective size changes: a
+			// peer that advertises 4096 gets no Dynamic Table Size Update.
 			effectiveTableSize := s.Val
-			if effectiveTableSize > initialHeaderTableSize {
+			if cc.t.hpackPolicy() != hpack.PolicyChrome && effectiveTableSize > initialHeaderTableSize {
 				effectiveTableSize = initialHeaderTableSize
 			}
 			if effectiveTableSize != cc.hencMaxTableSize {

@@ -77,3 +77,43 @@ func TestTransportHPACKPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestTransportHPACKTableSize(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		policy hpack.Policy
+		size   uint32
+		update string // the one expected update, in hex
+	}{
+		{"chrome grows", hpack.PolicyChrome, 8192, "3fe13f"},
+		{"chrome shrinks", hpack.PolicyChrome, 0, "20"},
+		{"chrome same size", hpack.PolicyChrome, 4096, ""},
+		{"go does not grow", hpack.PolicyGo, 8192, ""},
+		{"go shrinks", hpack.PolicyGo, 0, "20"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// The first request can be sent before the settings arrive, so
+			// look for the update in either block.
+			blocks := requestHeaderBlocks(t, tt.policy, 2, Setting{SettingHeaderTableSize, tt.size})
+			var got []string
+			for _, b := range blocks {
+				if b[0]&0xe0 == 0x20 { // dynamic table size update
+					n := 1
+					if b[0]&0x1f == 0x1f {
+						for b[n]&0x80 != 0 {
+							n++
+						}
+						n++
+					}
+					got = append(got, hex.EncodeToString(b[:n]))
+				}
+			}
+			switch {
+			case tt.update == "" && len(got) != 0:
+				t.Errorf("table size updates %v, want none", got)
+			case tt.update != "" && (len(got) != 1 || got[0] != tt.update):
+				t.Errorf("table size updates %v, want one %s", got, tt.update)
+			}
+		})
+	}
+}
