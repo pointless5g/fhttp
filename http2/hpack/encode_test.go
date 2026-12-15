@@ -384,3 +384,68 @@ func BenchmarkEncoderSearchTable(b *testing.B) {
 		}
 	}
 }
+
+// The expected bytes follow the header blocks that Chrome 159 sends.
+func TestEncoderPolicyChrome(t *testing.T) {
+	var buf bytes.Buffer
+	e := NewEncoder(&buf)
+	e.SetPolicy(PolicyChrome)
+	for _, tt := range []struct {
+		name  string
+		field HeaderField
+		want  string
+	}{
+		{"static match", HeaderField{Name: ":method", Value: "GET"}, "82"},
+		{"authority is indexed", HeaderField{Name: ":authority", Value: "a.com"}, "41841ae43d3f"},
+		{"authority again", HeaderField{Name: ":authority", Value: "a.com"}, "be"},
+		{"root path", HeaderField{Name: ":path", Value: "/"}, "84"},
+		{"path is not indexed", HeaderField{Name: ":path", Value: "/api/all"}, "048660759981d147"},
+		{"path again", HeaderField{Name: ":path", Value: "/api/all"}, "048660759981d147"},
+		{"method is not indexed", HeaderField{Name: ":method", Value: "PUT"}, "0203505554"},
+		{"other fields are indexed", HeaderField{Name: "accept", Value: "*/*"}, "53032a2f2a"},
+		{"other field again", HeaderField{Name: "accept", Value: "*/*"}, "be"},
+		{"sensitive", HeaderField{Name: "accept", Value: "*/*", Sensitive: true}, "1f04032a2f2a"},
+	} {
+		buf.Reset()
+		if err := e.WriteField(tt.field); err != nil {
+			t.Fatal(err)
+		}
+		if got := hex.EncodeToString(buf.Bytes()); got != tt.want {
+			t.Errorf("%s: got %s, want %s", tt.name, got, tt.want)
+		}
+	}
+
+	// A field larger than the table is still sent with incremental indexing,
+	// which empties the table on both sides.
+	dec := NewDecoder(initialHeaderTableSize, nil)
+	buf.Reset()
+	e = NewEncoder(&buf)
+	e.SetPolicy(PolicyChrome)
+	want := []HeaderField{
+		{Name: "accept", Value: "*/*"},
+		{Name: "x-large", Value: strings.Repeat("a", 2*initialHeaderTableSize)},
+		{Name: "accept", Value: "*/*"},
+		{Name: "accept", Value: "*/*"},
+	}
+	for i, f := range want {
+		before := buf.Len()
+		if err := e.WriteField(f); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			if got := buf.Bytes()[before]; got != 0x40 {
+				t.Errorf("large field starts with %#x, want 0x40", got)
+			}
+			if n := e.dynTab.table.len(); n != 0 {
+				t.Errorf("dynamic table has %d entries after a large field, want 0", n)
+			}
+		}
+	}
+	got, err := dec.DecodeFull(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("decoded fields differ: got %d, want %d", len(got), len(want))
+	}
+}

@@ -13,8 +13,27 @@ const (
 	initialHeaderTableSize = 4096
 )
 
+// Policy selects between representations that RFC 7541 leaves to the encoder.
+// Every policy produces a valid header block, but a server can tell them apart.
+type Policy uint8
+
+const (
+	// PolicyGo is the behavior of golang.org/x/net and of NewEncoder: every
+	// field that fits is added to the dynamic table.
+	PolicyGo Policy = iota + 1
+
+	// PolicyChrome is the behavior of Chrome's encoder. Pseudo-header fields
+	// other than :authority are not added to the dynamic table, all other
+	// fields are, whatever their size, and a name that has several static
+	// table entries is referenced by the first of them.
+	//
+	// See https://github.com/google/quiche/blob/main/quiche/http2/hpack/hpack_encoder.cc
+	PolicyChrome
+)
+
 type Encoder struct {
 	dynTab dynamicTable
+	policy Policy
 	// minSize is the minimum table size set by
 	// SetMaxDynamicTableSize after the previous Header Table Size
 	// Update.
@@ -34,6 +53,7 @@ type Encoder struct {
 // encoded data is written to w.
 func NewEncoder(w io.Writer) *Encoder {
 	e := &Encoder{
+		policy:          PolicyGo,
 		minSize:         uint32Max,
 		maxSizeLimit:    initialHeaderTableSize,
 		tableSizeUpdate: false,
@@ -42,6 +62,11 @@ func NewEncoder(w io.Writer) *Encoder {
 	e.dynTab.table.init()
 	e.dynTab.setMaxSize(initialHeaderTableSize)
 	return e
+}
+
+// SetPolicy changes the policy that e uses for the fields written from now on.
+func (e *Encoder) SetPolicy(p Policy) {
+	e.policy = p
 }
 
 // WriteField encodes f into a single Write to e's underlying Writer.
@@ -94,6 +119,14 @@ func (e *Encoder) searchTable(f HeaderField) (i uint64, nameValueMatch bool) {
 		return i, true
 	}
 
+	if e.policy == PolicyChrome {
+		// search returns the last entry with the name. Entries that share a
+		// name are adjacent in the static table.
+		for i > 1 && staticTableEntries[i-2].Name == f.Name {
+			i--
+		}
+	}
+
 	j, nameValueMatch := e.dynTab.table.search(f)
 	if nameValueMatch || (i == 0 && j != 0) {
 		return j + uint64(staticTable.len()), nameValueMatch
@@ -133,6 +166,10 @@ func (e *Encoder) SetMaxDynamicTableSizeLimit(v uint32) {
 
 // shouldIndex reports whether f should be indexed.
 func (e *Encoder) shouldIndex(f HeaderField) bool {
+	if e.policy == PolicyChrome {
+		// A field larger than the table empties it (RFC 7541 Section 4.4).
+		return !f.Sensitive && (!f.IsPseudo() || f.Name == ":authority")
+	}
 	return !f.Sensitive && f.Size() <= e.dynTab.maxSize
 }
 

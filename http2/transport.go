@@ -91,6 +91,10 @@ type Transport struct {
 	// uncompressed.
 	DisableCompression bool
 
+	// HPACKPolicy selects how request headers are HPACK encoded. The zero value
+	// means hpack.PolicyChrome. Use hpack.PolicyGo for the encoding of net/http.
+	HPACKPolicy hpack.Policy
+
 	HeaderPriority  *PriorityParam
 	HeaderTableSize uint32 // if nil, will use global initialHeaderTableSize
 
@@ -180,6 +184,13 @@ func (t *Transport) GetT1() *http.Transport {
 // It must be called before the transport is first used.
 func (t *Transport) SetT1(t1 *http.Transport) {
 	t.t1 = t1
+}
+
+func (t *Transport) hpackPolicy() hpack.Policy {
+	if t.HPACKPolicy == 0 {
+		return hpack.PolicyChrome
+	}
+	return t.HPACKPolicy
 }
 
 func (t *Transport) maxHeaderListSize() uint32 {
@@ -841,6 +852,7 @@ func (t *Transport) newClientConn(c net.Conn, addr string, singleUse bool) (*Cli
 	cc.fr.MaxHeaderListSize = t.maxHeaderListSize()
 
 	cc.henc = hpack.NewEncoder(&cc.hbuf)
+	cc.henc.SetPolicy(t.hpackPolicy())
 	// The encoder starts at the HPACK protocol-default dynamic table size
 	// (4096). We only ever shrink it in response to a peer SETTINGS frame
 	// advertising a smaller SETTINGS_HEADER_TABLE_SIZE (see processSettings);
